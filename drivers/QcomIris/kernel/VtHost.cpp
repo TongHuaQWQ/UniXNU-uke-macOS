@@ -73,6 +73,13 @@ char vt_host_trace[8][112];
 char vt_host_trace[64][112];
 #endif
 volatile uint32_t vt_host_trace_count;
+// Frames a second kept of a layered HEVC stream (kern.unixnu_video_fps, 0 = all). macOS's moving wallpapers are 4K 10-bit at 240,
+// more than the decoder does in time; every layer above this one is shown by no screen here and referred to by no kept frame.
+volatile uint32_t vt_host_layer_fps = 60;
+// Whether macOS is offered the decoders (kern.unixnu_video_on). Off until this board's hardware gives pictures back: a decoder that is
+// offered and stays silent stops every video, where macOS's software one plays it.
+volatile uint32_t vt_host_offered = 0;
+volatile uint32_t vt_host_overflows;   // sessions let go because their queue was full
 }
 
 namespace {
@@ -191,6 +198,8 @@ constexpr unsigned EvictFrames = 16;
 // refers to: the aerials' clips have one sync sample, their first frame, and a stretch dropped up to the next one was the rest
 // of the clip black (11-04 on the reference device).
 constexpr unsigned MaxBacklog = 32;
+// In decode order the player reads 100-200 frames of a clip in at once without being behind.
+constexpr unsigned MaxDecodeOrderBacklog = 512;
 // The frames since the last sync sample kept to start a session let go again from (queueFrame): the next clip's session, opened
 // ahead with its first frame, then let go for a third -- the clip's one sync sample gone with it, the clip was black (11-04).
 constexpr unsigned MaxReplay = 16;
@@ -1304,10 +1313,11 @@ bool hevcSession(const Session *s);
 unsigned keptLayer(const Session *s) {
     if (!hevcSession(s) || s->temporalLayers < 2) return 7;
     unsigned kept = s->temporalLayers - 1;
-    if (s->deliveryLimitFps && s->steps >= 16 && s->minStepUs > 0 && s->minStepUs != INT64_MAX) {
-        const int64_t rate = 1000000 / s->minStepUs;
+    const uint32_t limit = s->deliveryLimitFps ? s->deliveryLimitFps : vt_host_layer_fps;
+    if (limit && s->steps >= 16 && s->minStepUs > 0 && s->minStepUs != INT64_MAX) {
+        const int64_t rate = (1000000 + s->minStepUs / 2) / s->minStepUs;
         unsigned drop = 0;
-        while (drop + 1 < s->temporalLayers && (rate >> (drop + 1)) >= s->deliveryLimitFps) ++drop;
+        while (drop + 1 < s->temporalLayers && (rate >> (drop + 1)) >= limit) ++drop;
         kept = s->temporalLayers - 1 - drop;
     }
     return kept > s->shed ? kept - s->shed : 0;
@@ -2773,7 +2783,7 @@ void decoderList(Client *c, const Header &h) {
             {"av01", "com.unixnu.videodecoder.iris.av1", "UniXNU Video Decoder - AV1 (iris)"},
         };
         int entries[4], count = 0;
-        if (decoderDevice() != ~0u) {
+        if (vt_host_offered && decoderDevice() != ~0u) {
             const bool allow[4] = {true, hevcOffered(), vp9Offered(), av1Offered()};
             for (int i = 0; i < 4; ++i) {
                 if (!allow[i]) continue;
@@ -3073,7 +3083,7 @@ int startSession(Session *s, const uint8_t *m, uint32_t n, bool fresh) {
     s->height = d.height;
     s->parametersSent = false;
     s->pendingFrames = 0;
-    s->device = decoderDevice();
+    s->device = vt_host_offered ? decoderDevice() : ~0u;
     if (s->device == ~0u) return -12906;
     makeRoom(s);
     int r = iris_media_open(s->device, &s->v4l2);
@@ -3369,7 +3379,7 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
         vt_host_frames_in = vt_host_frames_in + 1;
         return 0;
     }
-    if (!s->decodeOrder && s->inputHead - s->inputTail >= MaxBacklog && hevcSession(s) && s->temporalLayers >= 2 && keptLayer(s) > 0 &&
+    if (s->inputHead - s->inputTail >= (s->decodeOrder ? MaxDecodeOrderBacklog : MaxBacklog) && hevcSession(s) && s->temporalLayers >= 2 && keptLayer(s) > 0 &&
         s->lastInputAt >= s->shedAfter) {
         // Behind: one temporal layer more given up; feedInput hands over the frames of it already waiting, as dropped.
         ++s->shed;
@@ -3382,7 +3392,13 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
         IOLockLock(s->lock);
     }
     if (s->inputHead - s->inputTail >= MaxInputs) {
+        // VideoToolbox decodes in software from here on, and may keep this session for as long as the process lives: its device
+        // session goes now. Kept, eight such sessions took every place the decoder has, and nothing used it until a restart.
+        s->evict = true;
+        vt_host_overflows = vt_host_overflows + 1;
         IOLockUnlock(s->lock);
+        IOLockWakeup(s->lock, &s->events, false);
+        IOLockWakeup(s->lock, &s->replied, false);
         IOFree(bytes, capacity);
         failed(6, 0);
         return -12911;
@@ -3416,6 +3432,28 @@ extern "C" {
 
 // Whether the board has a media decoder or encoder: the transport publishes Apple's driver only then.
 bool vt_host_available(void) { return decoderDevice() != ~0u || encoderDevice() != ~0u; }
+
+// kern.unixnu_video_sessions: the totals, then a line for each session that has a device session. The length written.
+int vt_host_report(char *buffer, uint32_t size) {
+    if (!buffer || size < 2) return 0;
+    uint64_t ms;
+    nanoseconds_to_absolutetime(1000000, &ms);
+    int at = snprintf(buffer, size, "sessions %u in %u out %u dropped %u skipped %u errors %u last %u:%d overflows %u limit %u\n", vt_host_sessions,
+                      vt_host_frames_in, vt_host_frames_out, vt_host_frames_dropped, vt_host_frames_skipped, vt_host_errors, vt_host_error_stage,
+                      vt_host_error_value, vt_host_overflows, vt_host_layer_fps);
+    if (!gTableLock) return at < int(size) ? at : int(size) - 1;
+    IOLockLock(gTableLock);
+    const uint64_t now = mach_absolute_time();
+    for (Session *s : gTable) {
+        if (!s || at >= int(size) - 1) continue;
+        at += snprintf(buffer + at, size - at, "vt %u %ux%u layers %u/%u direct %d in %u out %u dropped %u waiting %u pending %u replies %u last in %llu out %llu ms\n",
+                       s->v4l2, s->width, s->height, keptLayer(s) + 1, s->temporalLayers, int(s->direct), s->statIn, s->statOut, s->statDropped,
+                       s->inputHead - s->inputTail, s->pendingFrames, s->syncReplyCount, s->lastInputAt && now > s->lastInputAt ? (now - s->lastInputAt) / ms : 0,
+                       s->lastOutAt && now > s->lastOutAt ? (now - s->lastOutAt) / ms : 0);
+    }
+    IOLockUnlock(gTableLock);
+    return at < int(size) ? at : int(size) - 1;
+}
 
 void *vt_host_client_open(void *transport, bool (*send)(void *, const uint8_t *, uint32_t), task_t task, int pid) {
     if (!gTableLock) {

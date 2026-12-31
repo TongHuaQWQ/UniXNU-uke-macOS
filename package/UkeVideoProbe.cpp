@@ -11,6 +11,7 @@
 #include "UkeWpssMemory.h"
 #include "Sm7675RemoteProc.h"
 #include "Sm7675Scm.h"
+#include "QcomIrisSystem.h"
 #include "QcomIrisDevice.h"
 extern "C" {
 #include "QcomMdt.h"
@@ -48,12 +49,23 @@ constexpr uint32_t kIntid = 32 + QCOM_IRIS_SPI;
 /* OEM Cliffs VDD_NOMINAL (256) OPP supports 1332 MHz root / 3 = 444 MHz (+131% vs 192 MHz floor).
  * Overridable via uke-video-mhz=<192|211|240|338|366|371|444|533>; 533 MHz raises rail to VDD_HIGH (384). */
 constexpr uint32_t kDefaultMvs0Hz = 1332000000u;
+// Bring-up switches (kern.unixnu_video_tune), taken at the next power-on of the core.
+enum {
+    TuneUncached = 1, TuneTurboRails = 2, TuneNoPrefetch = 8, TuneNoNocStall = 16, TuneAllBranches = 32,
+    TuneNoFrameCollapse = 64, TuneNoHwMode = 128, TuneMvs0Hwcg = 256, TuneAhbHwCtrl = 512, TuneHwModeEarly = 1024,
+    TuneMpVideoV2 = 2048,
+};
+constexpr uint32_t kActlr = 0x103;
+constexpr uint64_t kSfQtb = 0x1451000;   // the multimedia NoC's port into the apps SMMU (stream IDs 0x1800 to 0x1bff)
+extern "C" {extern bool qcom_iris_mmu_uncached; extern uint32_t qcom_iris_frame_collapse;}
+volatile uint32_t gTuneFlags;
+IOLock *gStartLock;
+bool gStartTried;
 constexpr struct {uint32_t physical, iova, word;} kDeviceRegions[] = {
     {0x17421000, 0xffade000, 21}, {0x00508000, 0xffadf000, 19}, {0x0aae0000, 0xffae0000, 11},
 };
 constexpr uint32_t kLevelNominal = 256;           // RPMH_REGULATOR_LEVEL_NOM
 constexpr uint32_t kLevelHigh = 384;              // RPMH_REGULATOR_LEVEL_TURBO
-constexpr uint32_t kMm1BandwidthUnits = 0x200u;   // MMNOC video bandwidth vote for 4K60 / AV1 / encode
 constexpr uint16_t kSids[2] = {0x1940, 0x1947};
 constexpr unsigned kPollBudget = 1000;
 
@@ -144,7 +156,7 @@ struct TablePages {
 int publishTable(void *, volatile uint64_t *page, size_t bytes) {cleanToPoc(page, bytes); return 0;}
 
 struct Video {
-    Window vpu, gcc, videocc, smmu;
+    Window vpu, gcc, videocc, smmu, qtb;
     IOLock *lock;
     struct qcom_iris_core core;
     struct qcom_iris_vpu_io vpuIo;
@@ -157,6 +169,7 @@ struct Video {
     IOBufferMemoryDescriptor *firmwareMetadata;
     bool voted, ready, encoder, initSignalled, firmwareOwned, faulted;
     uint32_t targetMvs0Hz;
+    uint32_t mvs0CbcrOn, mvs0GdscrOn;
     IOSimpleLock *irqLock;
     unsigned irqDepth;
     volatile uint32_t irqPending;
@@ -216,20 +229,21 @@ bool vote()
             const uint32_t word = rd(window, i);
             memcpy(db + i, &word, sizeof word);
         }
-        const char *const names[] = {"mxc.lvl", "mmcx.lvl", "MM1", "CN0"};
-        Sm7675RpmhVote votes[4] = {};
-        const uint32_t railLevel = v.targetMvs0Hz > 1332000000u ? kLevelHigh : kLevelNominal;
-        for (unsigned i = 0; ok && i < 4; ++i) {
+        const char *const names[] = {"mxc.lvl", "mmcx.lvl", "MM1", "SH1", "CN0"};
+        Sm7675RpmhVote votes[5] = {};
+        const uint32_t railLevel = v.targetMvs0Hz > 1332000000u || (gTuneFlags & TuneTurboRails) ? kLevelHigh : kLevelNominal;
+        for (unsigned i = 0; ok && i < 5; ++i) {
             QcomRpmhResource resource = {};
             ok = qcom_cmd_db_find(db, kCmdDbSize, names[i], &resource) == 0;
             if (!ok) break;
             votes[i].address = resource.address;
             if (i < 2) ok = qcom_rpmh_level_index(&resource, railLevel, &votes[i].value) == 0;
-            else if (i == 2) votes[i].value = 1u << 30 | 1u << 29 | kMm1BandwidthUnits;
+            /* MM1, SH1 and CN0 are on/off votes on this chip (enable_mask 1 in Qualcomm's cliffs interconnect driver), not bandwidths:
+             * without bit 0 the multimedia NoC never opens the core's data port and its first read of a stream never returns. */
             else votes[i].value = 1u << 30 | 1u << 29 | 1u;
             if (ok) native_video_stats[14] = native_video_stats[14] | (1u << i);
         }
-        if (ok) ok = sm7675_remote_vote(Sm7675Remote::Video, votes, 4) == 0;
+        if (ok) ok = sm7675_remote_vote(Sm7675Remote::Video, votes, 5) == 0;
     }
     unmap(window);
     IOFreeData(db, kCmdDbSize);
@@ -262,11 +276,25 @@ int powerOnController(void *)
 
 int powerOnHardware(void *)
 {
-    return sm7675_video_cc_hardware_on(&v.ccIo, &v.cc) ? 0 : clockFault();
+    if (gTuneFlags & TuneAhbHwCtrl) {
+        wr(v.videocc, 0x8030, rd(v.videocc, 0x8030) | 2u);
+        for (unsigned i = 0; i < 500 && (rd(v.videocc, 0x8030) & (1u << 31)); ++i) IODelay(1);
+        wr(v.videocc, 0x8034, rd(v.videocc, 0x8034) | (1u << 20));
+        wr(v.videocc, 0x8030, rd(v.videocc, 0x8030) | 1u);
+        for (unsigned i = 0; i < 500 && (rd(v.videocc, 0x8030) & 1u); ++i) IODelay(1);
+        wr(v.videocc, 0x8030, rd(v.videocc, 0x8030) & ~2u);
+    }
+    if (!sm7675_video_cc_hardware_on(&v.ccIo, &v.cc)) return clockFault();
+    if (gTuneFlags & TuneMvs0Hwcg) wr(v.videocc, 0x80b8, rd(v.videocc, 0x80b8) | 2u);
+    else wr(v.videocc, 0x80b8, rd(v.videocc, 0x80b8) & ~2u);
+    v.mvs0CbcrOn = rd(v.videocc, 0x80b8);
+    v.mvs0GdscrOn = rd(v.videocc, 0x80a4);
+    return 0;
 }
 
 int setHwmode(void *)
 {
+    if (gTuneFlags & TuneNoHwMode) return 0;
     return sm7675_video_cc_hardware_mode(&v.ccIo, &v.cc, true) ? 0 : clockFault();
 }
 
@@ -310,6 +338,11 @@ void powerOffController(void *)
 int prepareBoot(void *)
 {
     if (!v.firmwareMmap.iova) return -EIO;
+    /* Ensure AON MVP NoC LPI/clock/reset are released before bringing up VPU33 (0xe0000 is always-on). */
+    wr(v.vpu, 0xe0000, rd(v.vpu, 0xe0000) & ~1u);
+    for (unsigned i = 0; i < 2000 && (rd(v.vpu, 0xe0004) & 1u); ++i) IODelay(1);
+    wr(v.vpu, 0xe0018, rd(v.vpu, 0xe0018) & ~1u);
+    wr(v.vpu, 0xe0020, rd(v.vpu, 0xe0020) & ~1u);
     /* Iris33 two-pipe presets and the Cliffs firmware's MMIO mmap ABI. */
     wr(v.vpu, 0xb0088, rd(v.vpu, 0xb0088) & ~0x11u);
     wr(v.vpu, 0x10830, 0x33332222);
@@ -317,7 +350,7 @@ int prepareBoot(void *)
     wr(v.vpu, 0x10838, 0x00001022);
     wr(v.vpu, 0xa013c, 0x99);
     wr(v.vpu, 0x13518, 1);
-    wr(v.vpu, 0x13508, 3);
+    wr(v.vpu, 0x13508, gTuneFlags & TuneNoNocStall ? 0 : 3);
     wr(v.vpu, 0x13240, 1);
     wr(v.vpu, 0xa0060, v.firmwareMmap.iova);
     wr(v.vpu, 0xa0024, kDeviceRegions[0].iova);
@@ -392,7 +425,17 @@ int loadFirmwareImage()
     unmap(region);
     if (!rc) IOLog("UKE Iris: staged %u firmware segments, authenticating PAS %u\n", loaded, QCOM_IRIS_PAS_ID);
     if (!rc && !scmOk(scm(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_AUTH_AND_RESET, 1, QCOM_IRIS_PAS_ID, 0, 0))) rc = -EIO;
-    if (!rc && !scmOk(scm(kSvcMp, kMpVideoVar, 4, 0, 0x25800000, 0x01000000, 0x24800000))) rc = -EIO;
+    if (!rc) {
+        if (gTuneFlags & TuneMpVideoV2) {
+            if (!scmOk(scm(kSvcMp, kMpVideoVar, 4, 1, 0, 0x01000000, 0x24800000)) ||
+                !scmOk(scm(kSvcMp, kMpVideoVar, 4, 5, 0, 0x25800000, 0xba800000))) rc = -EIO;
+        } else if (!scmOk(scm(kSvcMp, kMpVideoVar, 4, 0, 0x25800000, 0x01000000, 0x24800000))) {
+            rc = -EIO;
+        }
+    }
+    if (!rc && (gTuneFlags & TuneHwModeEarly) && !(gTuneFlags & TuneNoHwMode)) {
+        if (!sm7675_video_cc_hardware_mode(&v.ccIo, &v.cc, true)) rc = clockFault();
+    }
     if (meta && meta != v.firmwareMetadata) {
         if (wired) meta->complete();
         meta->release();
@@ -597,6 +640,7 @@ int QcomIrisDeviceAllocate(uint64_t bytes, QcomIrisBuffer *b)
     if (!memory) {refused(1, 0); return -ENOMEM;}
     if (const IOReturn wired = memory->prepare(); wired != kIOReturnSuccess) {refused(2, (int)wired); memory->release(); return -ENOMEM;}
     bzero(memory->getBytesNoCopy(), (size_t)bytes);
+    if (qcom_iris_mmu_uncached) memory->performOperation(kIOMemoryIncoherentIOFlush, 0, bytes);
     uint32_t iova = 0;
     const int rc = mapPrepared(memory, 0, bytes, 4096, &iova);
     if (rc) {
@@ -674,7 +718,8 @@ namespace {
 bool start()
 {
     if (!mapWindow(v.vpu, kVpu, QCOM_IRIS_SIZE) || !mapWindow(v.gcc, SM7675_GCC_BASE, SM7675_GCC_SIZE) ||
-        !mapWindow(v.videocc, SM7675_VIDEO_CC_BASE, SM7675_VIDEO_CC_SIZE) || !mapWindow(v.smmu, SM8550_APPS_SMMU_BASE, UKE_APPS_SMMU_SIZE))
+        !mapWindow(v.videocc, SM7675_VIDEO_CC_BASE, SM7675_VIDEO_CC_SIZE) || !mapWindow(v.smmu, SM8550_APPS_SMMU_BASE, UKE_APPS_SMMU_SIZE) ||
+        !mapWindow(v.qtb, kSfQtb, 0x1000))
         {fail(StMapped, -ENOMEM); return false;}
     v.lock = IOLockAlloc();
     v.irqLock = IOSimpleLockAlloc();
@@ -707,15 +752,17 @@ bool start()
         rc = qcom_iris_mmu_prepare(&v.mmu, &memory, &v.tables.provider, &visibility, output);
         if (rc) return domainFailure("table-prepare", rc);
         const ArmSmmu4KIo kit = {nullptr, (size_t)v.smmu.size, kitRead32, kitRead64, kitWrite32, kitWrite64, kitBarrier};
+        /* Cliffs apps-smmu@15000000 and non_secure[_pixel]_cb are dma-coherent; program ACTLR before enabling SCTLR.M. */
+        v.mmu.context.coherent_walk = 1;
+        const uint32_t actlr = (v.domain.pages + v.domain.bank) * 4096 + 4;
+        wr(v.smmu, actlr, kActlr);
+        if (rd(v.smmu, actlr) != kActlr) return domainFailure("ACTLR-readback", -EIO);
         rc = qcom_iris_mmu_program(&v.mmu, &kit, v.domain.bank, v.domain.asid, kPollBudget);
         if (rc) return domainFailure("context-program", rc);
         for (const auto &region : kDeviceRegions) {
             rc = qcom_iris_mmu_map_device(&v.mmu, region.iova, region.physical);
             if (rc) return domainFailure("firmware-MMIO", rc);
         }
-        const uint32_t actlr = (v.domain.pages + v.domain.bank) * 4096 + 4;
-        wr(v.smmu, actlr, 0x103);
-        if (rd(v.smmu, actlr) != 0x103) return domainFailure("ACTLR-readback", -EIO);
         rc = sm8550_apps_smmu_route(&io, &v.domain);
         if (rc) return domainFailure("stream-routing", rc);
         native_video_stats[2] = (int32_t)(v.domain.bank | v.domain.asid << 8 | output << 24);
@@ -795,12 +842,159 @@ extern "C" void uke_video_probe(void)
         const uint32_t rootHz = reqMhz * 3000000u;
         if (sm7675_video_cc_mvs0_rate_supported(rootHz)) v.targetMvs0Hz = rootHz;
     }
-    if (!start()) {
-        IOLog("UKE Iris: stage %d error %d\n", native_video_stats[0], native_video_stats[1]);
-        return;
-    }
     if (mode < 2) return;
     v.encoder = mode == 3;
-    __atomic_store_n(&v.ready, true, __ATOMIC_RELEASE);
-    qcom_iris_video_publish();
+    gStartLock = IOLockAlloc();
+    qcom_iris_video_publish();   /* names the device to macOS; no hardware is touched */
+}
+
+/* kern.unixnu_video_on=1: maps the core and boots its firmware, the first time it is asked for. Never at boot: a core left stuck by a
+ * crash would otherwise take every later boot down with it. A failed start is not tried again until the tablet restarts. */
+extern "C" int uke_video_enable(void)
+{
+    if (!gStartLock) return ENXIO;
+    IOLockLock(gStartLock);
+    if (!gStartTried) {
+        gStartTried = true;
+        if (start()) __atomic_store_n(&v.ready, true, __ATOMIC_RELEASE);
+        else IOLog("UKE Iris: stage %d error %d\n", native_video_stats[0], native_video_stats[1]);
+    }
+    const bool ready = __atomic_load_n(&v.ready, __ATOMIC_ACQUIRE);
+    IOLockUnlock(gStartLock);
+    return ready ? 0 : EIO;
+}
+
+/* kern.unixnu_video_debug: what the video hardware is doing, read without powering anything on. The queue indices tell whether the
+ * firmware took the commands and answered; the context bank's fault registers whether it reached its memory. */
+extern "C" { extern volatile uint32_t iris_media_stats[14]; }
+extern "C" int uke_video_report(char *buffer, uint32_t size)
+{
+    if (!buffer || size < 2) return 0;
+    uint32_t at = 0;
+    const auto add = [&](const char *format, auto... values) {
+        if (at < size - 1) at += (uint32_t)snprintf(buffer + at, size - at, format, values...);
+        if (at > size - 1) at = size - 1;
+    };
+    add("%s", "stats");
+    for (unsigned i = 0; i < 18; ++i) add(" %x", (uint32_t)native_video_stats[i]);
+    add("%s", "\nmedia");
+    for (unsigned i = 0; i < 14; ++i) add(" %x", iris_media_stats[i]);
+    add("\nalloc refused %d pages %d step %d rc %d\n", native_video_alloc[0], native_video_alloc[1], native_video_alloc[2], native_video_alloc[3]);
+    if (v.lock && v.uc.cpu) {
+        IOLockLock(v.lock);
+        const auto *table = reinterpret_cast<const volatile struct qcom_iris_queue_table *>(v.uc.cpu);
+        add("core state %d powered %d suspended %d usage %u intr %x irq depth %u faulted %d debug %x\n", int(v.core.state), int(v.core.powered),
+            int(v.core.suspended), unsigned(v.core.usage), v.core.intr_status, v.irqDepth, int(v.faulted), v.core.debug_level);
+        for (unsigned i = 0; i < QcomIrisNumQ; ++i)
+            add("queue %u read %u write %u drop %u rx_req %u tx_req %u\n", i, table->q_hdr[i].read_idx, table->q_hdr[i].write_idx,
+                table->q_hdr[i].pkt_drop_cnt, table->q_hdr[i].rx_req, table->q_hdr[i].tx_req);
+        const uint8_t *sfr = static_cast<const uint8_t *>(v.uc.cpu) + QCOM_IRIS_QUEUE_BYTES;
+        char text[80] = "";
+        for (unsigned i = 0; i + 1 < sizeof text && sfr[4 + i] >= 32 && sfr[4 + i] < 127; ++i) {text[i] = (char)sfr[4 + i]; text[i + 1] = 0;}
+        add("sfr '%s'\n", text);
+        for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
+            if (const struct qcom_iris_session *s = v.core.sessions[i]) add("session %x state %d sub %x\n", s->session_id, int(s->state), s->sub_state);
+        const uint64_t bank = (uint64_t)(v.domain.pages + v.domain.bank) * 4096;
+        if (v.domain.pages && bank + 4096 <= v.smmu.size)
+            add("smmu bank %u sctlr %x actlr %x tcr %x fsr %x far %x:%x fsynr %x:%x\n", unsigned(v.domain.bank), rd(v.smmu, bank),
+                rd(v.smmu, bank + 4), rd(v.smmu, bank + 0x30), rd(v.smmu, bank + 0x58),
+                rd(v.smmu, bank + 0x64), rd(v.smmu, bank + 0x60), rd(v.smmu, bank + 0x68), rd(v.smmu, bank + 0x6c));
+        if (v.smmu.size > 0x58) {
+            add("smmu global fsr %x far %x:%x fsynr %x %x sids", rd(v.smmu, 0x48), rd(v.smmu, 0x44), rd(v.smmu, 0x40), rd(v.smmu, 0x50), rd(v.smmu, 0x54));
+            const unsigned slots = v.domain.id0 & 255u;
+            for (unsigned i = 0; i < slots && i < 128u; ++i) {
+                const uint32_t smr = rd(v.smmu, 0x800u + i * 4u);
+                if ((smr >> 31) && ((smr & 0x7f00u) == 0x1900u))
+                    add(" [%u:%x->%x]", i, smr & 0x7fffffffu, rd(v.smmu, 0xc00u + i * 4u));
+            }
+            add("%s", "\n");
+        }
+        add("clock hz %u div %u rcg %x cfg %x mvs0 cbcr %x gdscr %x cfg %x mvs0c cbcr %x gdscr %x axi %x pll %x l %x tune %x\n", v.cc.mvs0_hz, v.cc.mvs0_div,
+            rd(v.videocc, 0x8000), rd(v.videocc, 0x8004), rd(v.videocc, 0x80b8), rd(v.videocc, 0x80a4), rd(v.videocc, 0x80a8), rd(v.videocc, 0x8064),
+            rd(v.videocc, 0x804c), rd(v.gcc, 0x32018), rd(v.videocc, 0), rd(v.videocc, 0x10), gTuneFlags);
+        add("vcc_ext mvs0_on %x/%x ahb_rcg %x:%x ahb %x xo %x sleep %x shift %x %x\n", v.mvs0CbcrOn, v.mvs0GdscrOn,
+            rd(v.videocc, 0x8030), rd(v.videocc, 0x8034), rd(v.videocc, 0x80f4), rd(v.videocc, 0x8124), rd(v.videocc, 0x8140),
+            rd(v.videocc, 0x8144), rd(v.videocc, 0x8148));
+        /* The core's own bus log: only while the controller runs and the core's domain is up (iris33_hw_power_collapsed). */
+        if (v.core.powered && !v.faulted) {
+            const uint32_t power = rd(v.vpu, 0xb0080);
+            add("core power %x clock config %x ctrl %x aon %x %x %x %x %x lpi %x %x", power, rd(v.vpu, 0xb0088), rd(v.vpu, 0xa004c),
+                rd(v.vpu, 0xe0000), rd(v.vpu, 0xe0004), rd(v.vpu, 0xe0018), rd(v.vpu, 0xe0020), rd(v.vpu, 0xe0028),
+                rd(v.vpu, 0xb005c), rd(v.vpu, 0xb0060));
+            if (power & 2) {
+                add(" idle %x %x qos %x %x %x noc", rd(v.vpu, 0x70), rd(v.vpu, 0x74), rd(v.vpu, 0x10830), rd(v.vpu, 0x10834), rd(v.vpu, 0x10838));
+                for (uint32_t at = 0x13520; at < 0x13540; at += 4) add(" %x", rd(v.vpu, at));
+            }
+            add("%s", "\n");
+            /* arm-smmu-qcom.c: the fence request and acknowledge, then each port's outstanding transactions */
+            add("qtb %x fence %x %x pending %x:%x %x:%x gcc", rd(v.qtb, 0), rd(v.qtb, 0x410), rd(v.qtb, 0x418), rd(v.qtb, 0xc14), rd(v.qtb, 0xc10),
+                rd(v.qtb, 0xc24), rd(v.qtb, 0xc20));
+            for (uint32_t at = 0x32004; at <= 0x32034; at += 4) add(" %x", rd(v.gcc, at));
+            add("%s", "\n");
+        }
+        IOLockUnlock(v.lock);
+    }
+    for (unsigned i = 0; i < 6; ++i) if (native_video_fw_error[i][0]) add("E %s\n", native_video_fw_error[i]);
+    for (unsigned i = 0; i < 4; ++i) if (native_video_fw_text[(native_video_fw_lines + i) & 3][0]) add("- %s\n", native_video_fw_text[(native_video_fw_lines + i) & 3]);
+    return (int)at;
+}
+
+/* The kinds of messages asked of the firmware, now if it runs and at every later start. */
+extern "C" int uke_video_debug_level(uint32_t level)
+{
+    if (!v.lock) return ENXIO;
+    IOLockLock(v.lock);
+    v.core.debug_level = level;
+    int rc = 0;
+    if (v.core.state == QcomIrisCoreInit) {
+        uint8_t message[256];
+        const uint32_t n = qcom_iris_system_debug(message, sizeof message, &v.core.header_id, &v.core.packet_id, level);
+        rc = n ? qcom_iris_core_send(&v.core, message, n) : -EINVAL;
+    }
+    IOLockUnlock(v.lock);
+    return rc ? EIO : 0;
+}
+
+/* kern.unixnu_video_tune: the root clock (0: unchanged) and the switches, applied with the core powered down. */
+extern "C" int uke_video_tune(uint32_t hz, uint32_t flags)
+{
+    if (!v.lock || v.faulted) return ENXIO;
+    if (hz && !sm7675_video_cc_mvs0_rate_supported(hz)) return EINVAL;
+    IOLockLock(v.lock);
+    int rc = 0;
+    if (v.cc.controller_on || v.cc.hardware_on) rc = EBUSY;
+    else {
+        if (hz) v.targetMvs0Hz = hz;
+        gTuneFlags = flags;
+        qcom_iris_mmu_uncached = flags & TuneUncached;
+        qcom_iris_frame_collapse = (flags & (TuneNoFrameCollapse | TuneNoHwMode)) ? 0 : 1;
+        if (v.domain.routed) wr(v.smmu, (v.domain.pages + v.domain.bank) * 4096 + 4, flags & TuneNoPrefetch ? 0 : kActlr);
+        /* the QoS configuration branches of the core's four NoC ports and the second AXI branch */
+        static const uint32_t branches[] = {0x32008, 0x3200c, 0x32010, 0x32014, 0x32024};
+        for (const uint32_t at : branches)
+            if (flags & TuneAllBranches) wr(v.gcc, at, rd(v.gcc, at) | 1);
+        v.cc.configured = false;
+        v.voted = false;
+    }
+    IOLockUnlock(v.lock);
+    return rc;
+}
+
+/* kern.unixnu_video_peek: registers of the decoder core as they are, read only while its domain is up. */
+extern "C" int uke_video_peek(uint32_t offset, uint32_t count, uint32_t *out)
+{
+    if (!v.lock || v.faulted) return ENXIO;
+    /* only registers the firmware itself reads or writes: an address nothing answers takes the whole system down */
+    static const struct {uint32_t first, last;} known[] = {{0x70, 0x74}, {0x4400, 0x4404}, {0x4414, 0x441c}, {0x4460, 0x4460},
+        {0x4468, 0x446c}, {0x4474, 0x447c}, {0x8008, 0x8014}};
+    if ((offset & 3) || !count || count > 4) return EINVAL;
+    bool allowed = false;
+    for (const auto &k : known) allowed |= offset >= k.first && offset + 4 * (count - 1) <= k.last;
+    if (!allowed) return EPERM;
+    IOLockLock(v.lock);
+    int rc = 0;
+    if (!v.core.powered || !(rd(v.vpu, 0xb0080) & 2)) rc = EBUSY;
+    else for (uint32_t i = 0; i < count; ++i) out[i] = rd(v.vpu, offset + 4 * i);
+    IOLockUnlock(v.lock);
+    return rc;
 }

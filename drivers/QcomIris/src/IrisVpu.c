@@ -142,6 +142,9 @@ void qcom_iris_vpu_power_off_controller(const struct qcom_iris_vpu_io *io)
     wr(io, CPU_CS_X2RPMH, MSK_SIGNAL_FROM_TENSILICA | MSK_CORE_POWER_ON);
     wr(io, AON_WRAPPER_MVP_NOC_LPI_CONTROL, REQ_POWER_DOWN_PREP);
     if (!poll(io, AON_WRAPPER_MVP_NOC_LPI_STATUS, 1, 1, 200, 2000)) return;
+    /* VPU33 (SM8650/SM7675 Cliffs): AON_WRAPPER_MVP_NOC_LPI_CONTROL lives in the always-on domain and survives MVS0C/MVS0
+     * power-off; leaving PD_NOC_QREQ asserted keeps the MVP data NoC isolated on every later power-on (CCE hangs on first read). */
+    wr(io, AON_WRAPPER_MVP_NOC_LPI_CONTROL, 0);
     wr(io, WRAPPER_IRIS_CPU_NOC_LPI_CONTROL, REQ_POWER_DOWN_PREP);
     if (!poll(io, WRAPPER_IRIS_CPU_NOC_LPI_STATUS, 1, 1, 200, 2000)) return;
     wr(io, WRAPPER_DEBUG_BRIDGE_LPI_CONTROL, 0);
