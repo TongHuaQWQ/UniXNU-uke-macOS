@@ -1848,22 +1848,28 @@ int uke_wcn_power_get(unsigned radio) {
     const uint32_t owner = 1u << radio;
     if (gRadioOwners & owner) return 0;
     if (radio == UKE_WCN_BLUETOOTH) {
-        const bool ok = withRailTcs([](const uint8_t *copy, size_t size, uint32_t, const auto &submit) {
-            for (unsigned i = 0; i < sizeof(kBluetoothRails) / sizeof(*kBluetoothRails); ++i) {
-                const auto &rail = kBluetoothRails[i];
-                QcomRpmhResource resource{};
-                const bool found = !qcom_cmd_db_find(copy, size, rail.name, &resource);
-                const uint32_t addresses[] = {resource.address, resource.address + 4};
-                const uint32_t values[] = {rail.mv, 1};
-                if (!found || !submit(rail.name, addresses, values, 2)) {
-                    if (!gRailTcsUncertain) releaseBluetoothRails(copy, size, submit);
-                    return false;
+        unsigned railsArg = 1;
+        PE_parse_boot_argn("bt-rails", &railsArg, sizeof(railsArg));
+        if (railsArg) {
+            // Serialize Bluetooth RPMh TCS 2 votes with CpuFreqProbe (USB boot voteRails runs earlier).
+            AppsSmmuLock smmuGuard;
+            const bool ok = withRailTcs([](const uint8_t *copy, size_t size, uint32_t, const auto &submit) {
+                for (unsigned i = 0; i < sizeof(kBluetoothRails) / sizeof(*kBluetoothRails); ++i) {
+                    const auto &rail = kBluetoothRails[i];
+                    QcomRpmhResource resource{};
+                    const bool found = !qcom_cmd_db_find(copy, size, rail.name, &resource);
+                    const uint32_t addresses[] = {resource.address, resource.address + 4};
+                    const uint32_t values[] = {rail.mv, 1};
+                    if (!found || !submit(rail.name, addresses, values, 2)) {
+                        if (!gRailTcsUncertain) releaseBluetoothRails(copy, size, submit);
+                        return false;
+                    }
+                    gBluetoothVoted |= 1u << i;
                 }
-                gBluetoothVoted |= 1u << i;
-            }
-            return true;
-        });
-        if (!ok) return EIO;
+                return true;
+            });
+            if (!ok) return EIO;
+        }
     }
     gRadioOwners |= owner;
     return 0;
@@ -1873,10 +1879,12 @@ int uke_wcn_power_put(unsigned radio) {
     if (radio > UKE_WCN_BLUETOOTH) return EINVAL;
     RailLock guard;
     const uint32_t owner = 1u << radio;
-    if (radio == UKE_WCN_BLUETOOTH && gBluetoothVoted &&
-        !withRailTcs([](const uint8_t *copy, size_t size, uint32_t, const auto &submit) {
+    if (radio == UKE_WCN_BLUETOOTH && gBluetoothVoted) {
+        AppsSmmuLock smmuGuard;
+        if (!withRailTcs([](const uint8_t *copy, size_t size, uint32_t, const auto &submit) {
             return releaseBluetoothRails(copy, size, submit);
         })) return EIO;
+    }
     gRadioOwners &= ~owner;
     return 0;
 }

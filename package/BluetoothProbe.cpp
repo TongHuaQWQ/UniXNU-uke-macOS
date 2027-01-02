@@ -16,7 +16,7 @@
 #include "qbt_transport.h"
 #include "UkeBluetoothClock.h"
 #include "SmmuBypass.h"
-#include "UkeUsbBoard.h"
+#include "AppsSmmuLock.h"
 #include "WcnPower.h"
 #include "BluetoothFirmware.h"
 
@@ -118,8 +118,8 @@ void dmaSync(void *,const struct qbt_dma_buffer *buffer,size_t bytes,bool device
     }
     barrier();
 }
-uint32_t srd(void *,uint32_t reg){return bt.smmu.va[reg/4];}
-void swr(void *,uint32_t reg,uint32_t value){bt.smmu.va[reg/4]=value;barrier();}
+uint32_t srd(void *ctx,unsigned reg){return reinterpret_cast<volatile uint32_t *>(ctx)[reg/4];}
+void swr(void *ctx,unsigned reg,uint32_t value){reinterpret_cast<volatile uint32_t *>(ctx)[reg/4]=value;barrier();}
 void irqMask(void *,bool masked) {
     if(bt.serial_irq)(void)armcpu_spi_mask(616u,masked);
 }
@@ -321,16 +321,16 @@ bool address() {
 int resources() {
     if(bt.resources)return 0;
     if(!map(bt.gcc,0x100000,0x80000) || !map(bt.uart,0x888000,0x4000) ||
-        !map(bt.wrapper,0x8c0000,0x2000) || !map(bt.tlmm,0xf100000,0x9d000) || !map(bt.smmu,0x15000000,0xd0000))return -ENOMEM;
+        !map(bt.wrapper,0x8c0000,0x2000) || !map(bt.tlmm,0xf100000,0x9d000) || !map(bt.smmu,0x15000000,0x100000))return -ENOMEM;
     if(!address())return -ENOENT;
-    const IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
-    if(!bt.dma)bt.dma=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,options,kDmaBytes,4096);
-    if(!bt.dma)return -ENOMEM;
-    IOByteCount contiguous=0;
-    uint64_t pa=bt.dma->getPhysicalSegment(0,&contiguous,kIOMemoryMapperNone);
+    const IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
+    if(!bt.dma)bt.dma=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,kDmaBytes,0xfffffff000ULL);
+    if(!bt.dma || bt.dma->prepare()!=kIOReturnSuccess)return -ENOMEM;
+    addr64_t contiguous=0;
+    uint64_t pa=bt.dma->getPhysicalSegment(0,&contiguous);
     if(!pa || contiguous<kDmaBytes)return -EIO;
     AppsSmmuLock guard;if(!guard.ready())return -ENOMEM;
-    struct smmu_io io={nullptr,srd,swr};
+    struct smmu_io io={const_cast<uint32_t *>(bt.smmu.va),srd,swr};
     bt.domain=smmu_plan_bypass(&io,0x423,pa,kDmaBytes);
     const char *error=bt.domain.error?bt.domain.error:smmu_configure_bypass(&io,&bt.domain,0x423);
     if(error) {
@@ -559,11 +559,12 @@ void powerResult(bool enabled,int error) {
 }
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"bluetooth");
+    // Wait until BSD, devfs and /private/var/ngpu are mounted before touching cdevsw/devfs or hardware.
+    while(native_gpu_addon_stage<1)waitUntil(nullptr,nowNs(nullptr)+20000000ULL);
     struct qbt_platform ops={nullptr,allocate,release,nowNs,writeUart,drained,setRate,flow,clockVote,pump,waitUntil,nativeRx,firmware,firmwarePut,log,nullptr};
     bt.core=qbt_create(&ops);if(!bt.core){native_bluetooth_stats[0]=3;return;}
     struct qbt_transport_ops transport={nullptr,wake,requestPower};
     int e=qbt_transport_init(&transport);if(e){native_bluetooth_stats[0]=3;return;}
-    while(native_gpu_addon_stage<1)waitUntil(nullptr,nowNs(nullptr)+10000000ULL);
     /* Wi-Fi settles WLAN_EN and the shared supplies first; its failure stage is negative. */
     unsigned wifi=3;PE_parse_boot_argn("uke-wifi",&wifi,sizeof(wifi));
     if(wifi && wifi<=3) {
@@ -571,7 +572,7 @@ void worker(void *,wait_result_t) {
         while(nowNs(nullptr)<end) {
             int32_t stage=(int32_t)native_wifi_wpss_stats[0];
             if(stage<0 || stage>=13)break;
-            waitUntil(nullptr,nowNs(nullptr)+10000000ULL);
+            waitUntil(nullptr,nowNs(nullptr)+20000000ULL);
         }
     }
     e=powerOn();if(e)(void)powerOff();powerResult(true,e);
