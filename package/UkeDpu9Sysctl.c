@@ -746,3 +746,79 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_ota_dump_active,
             "Root-only read-only dump of active LUN 4 vendor_boot slot for in-place kernel OTA repack");
 
 void uke_dpu9_sysctl_anchor(void) {}
+
+/* ---- Iris VPU33 video decoder (package/UkeVideoProbe.cpp, drivers/QcomIris/kernel/VtHost.cpp) ----
+ * The decoder is off at boot and switched on once by userland, so a core that hangs the machine cannot
+ * take every later boot down with it. Changing anything, and reading the two reports, takes root: one reads live registers. */
+extern int uke_video_enable(void) __attribute__((weak_import));
+extern int uke_video_report(char *buffer, uint32_t size) __attribute__((weak_import));
+extern int vt_host_report(char *buffer, uint32_t size) __attribute__((weak_import));
+extern volatile uint32_t vt_host_offered;
+extern volatile uint32_t vt_host_layer_fps;
+
+static int uke_video_on_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = (int)__atomic_load_n(&vt_host_offered, __ATOMIC_ACQUIRE);
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    if (value < 0 || value > 1) return EINVAL;
+    if (value) {
+        if (&uke_video_enable == NULL) return ENOTSUP;
+        error = uke_video_enable();
+        if (error) return error;
+    }
+    __atomic_store_n(&vt_host_offered, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_video_on,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, uke_video_on_sysctl, "I",
+            "Iris VPU33: 1 starts the core (first time) and offers hardware decoding to macOS, 0 offers it no more");
+
+static int uke_video_fps_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = (int)__atomic_load_n(&vt_host_layer_fps, __ATOMIC_ACQUIRE);
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    if (value < 0 || value > 240) return EINVAL;
+    __atomic_store_n(&vt_host_layer_fps, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_video_fps,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, uke_video_fps_sysctl, "I",
+            "Frames a second kept of a layered HEVC stream (0 = all)");
+
+static int uke_video_text(struct sysctl_req *req, int (*report)(char *, uint32_t)) {
+    enum { kBytes = 2048 };
+    char buf[kBytes];
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    buf[0] = '\0';
+    (void)report(buf, kBytes);
+    buf[kBytes - 1] = '\0';
+    return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+
+static int uke_video_sessions_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    return &vt_host_report == NULL ? ENOTSUP : uke_video_text(req, vt_host_report);
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_video_sessions,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, uke_video_sessions_sysctl, "A",
+            "VideoToolbox host sessions and frame counters");
+
+static int uke_video_debug_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    return &uke_video_report == NULL ? ENOTSUP : uke_video_text(req, uke_video_report);
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_video_debug,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, uke_video_debug_sysctl, "A",
+            "Iris VPU33 firmware queues, SMMU faults and clocks");

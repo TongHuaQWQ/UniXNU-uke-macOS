@@ -152,7 +152,7 @@ int main(int argc, char **) {
     CHECK(votes.size() == 7);
     CHECK(!sm7675_remote_vote(Sm7675Remote::Wpss, w, 3));
     CHECK(votes.size() == 7);
-    CHECK(sm7675_remote_vote(Sm7675Remote::Adsp, a, 4) == EINVAL);
+    CHECK(sm7675_remote_vote(Sm7675Remote::Adsp, a, 6) == EINVAL);
     a[1] = a[0];
     CHECK(sm7675_remote_vote(Sm7675Remote::Adsp, a, 2) == EINVAL);
     a[1] = {0x3000c, 5};

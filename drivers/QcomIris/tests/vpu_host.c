@@ -62,7 +62,7 @@ int main(void)
     qcom_iris_vpu3_power_off_hardware(&io, 4);
     assert(regs[0xb0088 / 4] == 0 && regs[0x1f000 / 4] == 0 && regs[0xa0160 / 4] == 0);
     qcom_iris_vpu_power_off_controller(&io);
-    assert(regs[0xa0168 / 4] == 3 && regs[0xb005c / 4] == 1 && regs[0xc0014 / 4] == 0 && regs[0xc0018 / 4] == 0);
+    assert(regs[0xa0168 / 4] == 3 && regs[0xe0000 / 4] == 0 && regs[0xb005c / 4] == 1 && regs[0xc0014 / 4] == 0 && regs[0xc0018 / 4] == 0);
     printf("vpu: preset, boot, doorbell, interrupt clear, watchdog, power collapse checks, power-off: ok\n");
     return 0;
 }

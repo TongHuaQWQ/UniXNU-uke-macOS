@@ -70,7 +70,7 @@ unsigned qcom_rpmh_active_request(const QcomRscLayout *l, unsigned tcs, const ui
 {
     /* The buffer is three writes per command; around it, two to drop the previous transfer's masks, two for the masks of this one and
      * four for the AMC mode sequence of __tcs_set_trigger(). */
-    if (!count || count > 4 || capacity < 3 * count + 9) return 0;
+    if (!count || count > 5 || capacity < 3 * count + 9) return 0;
     const uint32_t base = l->tcs_stride * tcs, mask = (1u << count) - 1;
     unsigned n = 0;
     /* rpmh_rsc_send_data(): whatever the previous transfer left enabled goes first, so the buffer below is the only thing armed. */

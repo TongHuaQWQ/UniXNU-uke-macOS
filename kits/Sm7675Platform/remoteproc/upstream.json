@@ -30,6 +30,11 @@
       "input_sha256": "3ead40f5f996497224ebef92e2e67820aa8372bab0a21646c15df954baba84f1",
       "output_sha256": "3cc5ce2d414ed18d006e38523e2647b01ce3ee5083da02f5ee74fd5556483114",
       "purpose": "Bind unannounced client ports and provide caller-owned transmit workspace for ath11k BDF segments."
+    },
+    "QcomRpmh.c": {
+      "input_sha256": "679a55467e6ed4c7e75a8191f1d6da48637377088ef5e27879b1c99bc4a62314",
+      "output_sha256": "ea1ca4bae843bad84927b3bc158268291111a016aedbf4bd3f67165297fd184b",
+      "purpose": "Allow five commands in one active request for the video core votes (a TCS has sixteen command slots)."
     }
   }
 }

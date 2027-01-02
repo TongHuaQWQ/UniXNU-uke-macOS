@@ -50,11 +50,12 @@ uint32_t qcom_iris_system_image_version(uint8_t *buffer, uint32_t capacity, uint
     return qcom_iris_hfi_size(&w);
 }
 
+uint32_t qcom_iris_frame_collapse = 1;   /* bring-up switch: 0 keeps the core up within a frame */
 uint32_t qcom_iris_system_interframe_powercollapse(uint8_t *buffer, uint32_t capacity, uint32_t *header_id, uint32_t *packet_id)
 {
     struct qcom_iris_hfi_writer w;
     qcom_iris_hfi_begin(&w, buffer, capacity, 0, (*header_id)++);
-    const uint32_t v = 1;
+    const uint32_t v = qcom_iris_frame_collapse;
     qcom_iris_hfi_add(&w, HFI_PROP_INTRA_FRAME_POWER_COLLAPSE, HFI_HOST_FLAGS_NONE, HFI_PAYLOAD_U32, HFI_PORT_NONE, (*packet_id)++, &v, 4);
     return qcom_iris_hfi_size(&w);
 }

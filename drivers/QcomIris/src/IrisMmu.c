@@ -8,6 +8,8 @@
 #endif
 
 static const ArmSmmu4KRange attributes = {0, 0, 0, ArmSmmu4KRead | ArmSmmu4KWrite, 1, 3};
+/* Bring-up switch: later mappings are normal non-cacheable, outer shareable, so the core does not snoop the CPU caches. */
+bool qcom_iris_mmu_uncached;
 
 static int status_errno(ArmSmmu4KStatus s)
 {
@@ -121,6 +123,7 @@ int qcom_iris_mmu_map(struct qcom_iris_mmu *m, const struct qcom_iris_segment *s
             m->changes[n - 1].bytes += segments[i].bytes;
         } else {
             m->changes[n] = attributes;
+            if (qcom_iris_mmu_uncached) {m->changes[n].writeback = ArmSmmu4KNonCacheable; m->changes[n].shareability = 2;}
             m->changes[n].iova = at;
             m->changes[n].physical = segments[i].physical;
             m->changes[n].bytes = segments[i].bytes;
