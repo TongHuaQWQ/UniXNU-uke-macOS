@@ -22,6 +22,11 @@ on:
         required: false
         default: 'DEBUG'
         type: string
+      ram_16gb:
+        description: 'Use the tested 16 GB memory handoff profile'
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       uefi_repo:
@@ -40,6 +45,11 @@ on:
         options:
           - DEBUG
           - RELEASE
+      ram_16gb:
+        description: 'Use the tested 16 GB memory handoff profile'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -59,26 +69,42 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: TongHuaQWQ/UniXNU
-          ref: macos
+          ref: ${{ inputs.ram_16gb && 'daafee36c6f16d3d0734cf403170e074755ea6cb' || 'macos' }}
           path: UniXNU
 
       - name: Init DarwinBoot submodule (DarwinBootPkg)
+        if: ${{ !inputs.ram_16gb }}
         working-directory: UniXNU
         run: |
           set -euo pipefail
           git submodule update --init --depth 1 drivers/DarwinBoot
-          cp -R drivers/DarwinBoot/DarwinBootPkg package/DarwinBootPkg
-          # Apply 16 KiB 32 MiB L2 block alignment (patches/exp-16k/darwinboot-32mb-block.patch):
-          # 16 KiB XNU start.s requires PhysicalBase % 32 MiB == Kernel.Base % 32 MiB (0x1004000).
-          python3 -c 'from pathlib import Path; [p.write_text(p.read_text().replace("#define BLOCK_SIZE   SIZE_2MB", "#define BLOCK_SIZE   SIZE_32MB").replace("#define BLOCK_SIZE SIZE_2MB", "#define BLOCK_SIZE SIZE_32MB")) for p in (Path("drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c"), Path("package/DarwinBootPkg/Driver/DarwinBoot.c"))]; assert all("SIZE_32MB" in p.read_text() for p in (Path("drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c"), Path("package/DarwinBootPkg/Driver/DarwinBoot.c")))'
-          grep -n "BLOCK_SIZE" package/DarwinBootPkg/Driver/DarwinBoot.c
-          ls -la package/DarwinBootPkg/Driver/DarwinBoot.inf
+
+      - name: Check out DarwinBoot with dynamic high memory
+        if: inputs.ram_16gb
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/DarwinBoot
+          ref: 510e17dcaa750896677a03cbc8eea9a2cdc3616c
+          path: DarwinBoot-16gb
+
+      - name: Stage DarwinBoot with 32 MiB alignment for 16 KiB XNU
+        env:
+          DARWINBOOT_SOURCE: ${{ inputs.ram_16gb && 'DarwinBoot-16gb' || 'UniXNU/drivers/DarwinBoot' }}
+        run: |
+          set -euo pipefail
+          # XNU start.s requires the physical and virtual bases to have
+          # the same offset within a 32 MiB L2 block.
+          driver="$DARWINBOOT_SOURCE/DarwinBootPkg/Driver/DarwinBoot.c"
+          sed -i -E 's/^(#define BLOCK_SIZE[[:space:]]+)SIZE_2MB$/\1SIZE_32MB/' "$driver"
+          grep -Eq '^#define BLOCK_SIZE[[:space:]]+SIZE_32MB$' "$driver"
+          cp -R "$DARWINBOOT_SOURCE/DarwinBootPkg" UniXNU/package/DarwinBootPkg
 
       - name: Check out uefi-uke with submodules
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.uefi_repo || 'TongHuaQWQ/uefi-uke' }}
-          ref: ${{ inputs.uefi_ref || 'uke' }}
+          # The 16 GB revision is part of TongHuaQWQ/uefi-uke's uke branch via #8.
+          repository: ${{ inputs.ram_16gb && 'TongHuaQWQ/uefi-uke' || inputs.uefi_repo || 'TongHuaQWQ/uefi-uke' }}
+          ref: ${{ inputs.ram_16gb && '9f961a09019760bf05134cb572de20b52bbb2e18' || inputs.uefi_ref || 'uke' }}
           submodules: recursive
           path: uefi-uke
 
@@ -130,12 +156,18 @@ jobs:
         env:
           CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
           UNIXNU_PACKAGE_DIR: ${{ github.workspace }}/UniXNU/package
-          DARWINBOOT_PACKAGE_DIR: ${{ github.workspace }}/UniXNU/drivers/DarwinBoot
+          DARWINBOOT_PACKAGE_DIR: ${{ inputs.ram_16gb && format('{0}/DarwinBoot-16gb', github.workspace) || format('{0}/UniXNU/drivers/DarwinBoot', github.workspace) }}
           BUILD_MODE: ${{ inputs.build_mode || 'DEBUG' }}
         run: |
           set -euo pipefail
           ../.venv-edk2/bin/python3 ./build_uefi.py -d uke -r "$BUILD_MODE"
           ls -lh BootShim/BootShim.bin "Build/ukePkg/${BUILD_MODE}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+
+      - name: Reserve the splash framebuffer in every 16 GB boot DTB
+        if: inputs.ram_16gb
+        run: |
+          python3 UniXNU-uke/scripts/reserve-boot-splash.py \
+            UniXNU-uke/board.toml uefi-uke/Resources/DTBs/uke.dtb
 
       - name: Pack ANDROID! v4 UEFI boot image + SHA-256
         env:

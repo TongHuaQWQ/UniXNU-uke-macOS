@@ -1,6 +1,23 @@
-# 内存架构：8 GB 主力、12 GB 自动兼容（单一通用内核）
+# 内存架构：8 GB、12 GB 与 16 GB（单一通用内核）
 
 本仓库以 **8 GB 为主力真机验证 SKU**（可用内存 `7.19 GiB`），同时在**同一份内核构建**中保留完整的 **12 GB 兼容性** —— **不要**为 12 GB 单独 fork 或编译另一份内核。
+
+## 16 GB 机型
+
+在 Fork 的 Actions 中运行 `build-uefi.yml`，打开 `ram_16gb` 并使用 `DEBUG`。该选项选择含实时 ABL 设备树保护的 UEFI 和支持动态内存窗口的 DarwinBoot。构建保留 16 KiB 内核所需的 32 MiB 物理地址对齐，并按 `board.toml` 为四份引导 DTB 补上显示帧缓冲保留区。
+
+内核继续使用 `uke-macos_defconfig`、`ram_sku=auto`。高区映射从 `0xA00000000` 扩展到 `0xC00000000`，DXE 仅注册 ABL 实时设备树报告的、扣除保留区后的内存段。DarwinBoot 根据这份映射设置动态窗口，并通过设备树把可用区段传给 XNU。`owned_memory_size = "0x130000000"` 仍是回退值。
+
+已安装的 16 KiB macOS 若使用下文的通用内存配置，可更新 macOS 所在槽的 UEFI `boot` 镜像。双系统例如 macOS 在 B 槽时，目标是 `boot_b`。开始前确认槽位与镜像校验值，保留当前可启动的镜像方便回退。
+
+真机验证使用小米平板 7（`uke`，16 GB，macOS 27.3 `26C5035r`）与采用通用内存配置的 16 KiB 内核。系统实际报告以下数值。
+
+```text
+hw.memsize: 16196419584
+hw.pagesize: 16384
+```
+
+可用内存为 **15.08 GiB（16.20 GB）**，已进入桌面。复现时可运行 `sysctl hw.memsize hw.pagesize`，再用 `ioreg -p IODeviceTree -l -w 0 | grep darwinboot-memory-outside` 确认内存表已填充。该构建配置的 8 GB 与 12 GB 真机覆盖仍待验证。
 
 ## 8 GB 与 12 GB 如何自动协同
 
