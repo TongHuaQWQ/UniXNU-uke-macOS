@@ -26,6 +26,10 @@ on:
         type: string
       include_apple_auth_store:
         type: boolean
+      touch_panel:
+        type: string
+        required: false
+        default: 'csot'
     secrets:
       OTA_SIGNING_KEY:
         required: false
@@ -70,6 +74,14 @@ on:
           - auto
           - 8g
           - 12g
+      touch_panel:
+        description: 'Touch firmware variant (csot = default, tm = Tianma o82 panel)'
+        required: false
+        default: 'csot'
+        type: choice
+        options:
+          - csot
+          - tm
 
 permissions:
   contents: read
@@ -294,6 +306,18 @@ jobs:
             rm -rf UniXNU/.cache/firmware/uke-gpu
             cp -R UniXNU-uke/.cache/firmware/uke-gpu UniXNU/.cache/firmware/uke-gpu
           fi
+
+      - name: Use official TM o82 touch firmware (Tianma panel)
+        if: ${{ (inputs.touch_panel || 'csot') == 'tm' }}
+        run: |
+          set -euo pipefail
+          FW=UniXNU-uke/.cache/firmware/novatek
+          ls -la "$FW"
+          echo "12ce2693b965a35e3469984fd95afebb4c0a740ca908159b0a5e6bdad5968619  $FW/novatek_nt36532_o82_fw_tm.bin" | sha256sum -c -
+          cp -f "$FW/novatek_nt36532_o82_fw_tm.bin" "$FW/novatek_nt36532_o82_fw_csot.bin"
+          sha256sum "$FW/novatek_nt36532_o82_fw_csot.bin"
+          mkdir -p UniXNU/.cache/firmware/novatek
+          cp -f "$FW/novatek_nt36532_o82_fw_tm.bin" "UniXNU/.cache/firmware/novatek/novatek_nt36532_o82_fw_csot.bin"
 
       - name: Tolerate newer clang warning names & add kits/uke include
         run: |
