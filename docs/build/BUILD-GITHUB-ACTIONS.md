@@ -16,7 +16,7 @@
 ## 运行与下载
 
 1. 严格按[双工作流指南](FIRST-INSTALL-ACTIONS.md)设置公钥、触发内核和 Addon、下载解密。记录两个运行 ID 和接收路径。
-2. 在 **Actions → build-uke-uefi → Run workflow** 选择 main，保留默认参数。在 **build-uke-data-seed** 选择同一提交，按[容量说明](LOCAL-ASSEMBLY.md)设置 data_gib，保留默认卷 UUID。两个任务可以与前两项同时运行。
+2. 在 **Actions → build-uke-uefi → Run workflow** 选择 main。8 GB 和 12 GB 机型保留默认参数，16 GB 机型打开 [`ram_16gb`](MEMORY-8G-12G.md#16-gb-机型)，使用 `DEBUG`。在 **build-uke-data-seed** 选择同一提交，按[容量说明](LOCAL-ASSEMBLY.md)设置 data_gib，保留默认卷 UUID。两个任务可以与前两项同时运行。
 3. 检查四项的 head SHA 和结论。将 UEFI、Data 两个运行 ID 记为 UEFI_RUN 与 DATA_RUN，GIB 为本次输入。下载到不同缓存。示例假定 FORK 已设置为个人 owner/repo。
 
 ```bash
