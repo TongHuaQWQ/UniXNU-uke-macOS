@@ -6,7 +6,7 @@
 >
 > **特别致谢**：衷心感谢 [**@Allenwdk**](https://github.com/Allenwdk) 在 [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke)、[`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) 与 [`Allenwdk/uefi-uke`](https://github.com/Allenwdk/uefi-uke) 上的开创性工作与持续开源贡献，以及 [**UniXNU**](https://github.com/UniXNU/UniXNU) 上游团队的底层架构支撑。
 
-[English (README.md)](README.md) · [AI Agent 指南 (AGENTS.md)](AGENTS.md) · [🌟 云端构建主推指南](docs/build/BUILD-GITHUB-ACTIONS.md) · [WSL2 构建指南](docs/build/BUILD-WSL.md) · [macOS 本地构建指南](docs/build/BUILD-MACOS-LOCAL.md) · [双系统共存指南](docs/DUALBOOT.md) · [UniXNU 官方构建文档](https://unixnu.com/zh/building)
+[English (README.md)](README.md) · [AI Agent 指南 (AGENTS.md)](AGENTS.md) · [🌟 云端构建主推指南](docs/build/BUILD-GITHUB-ACTIONS.md) · [WSL2 构建指南](docs/build/BUILD-WSL.md) · [macOS 本地构建指南](docs/build/BUILD-MACOS-LOCAL.md) · [双系统共存指南](docs/build/DUALBOOT.md) · [UniXNU 官方构建文档](https://unixnu.com/zh/building)
 
 > [!IMPORTANT]
 > **不分发任何私有二进制资产**：本仓库仅包含开源板级配置、设备树、驱动/探针代码、构建脚本与补丁。Apple IPSW / KDK / trust cache / Data seed 以及高通签名固件（`gen71100`、modem、ADSP、WCN6750、蓝牙、传感器配置）必须由用户自行从设备或官方渠道本地提取，绝不提交至仓库。

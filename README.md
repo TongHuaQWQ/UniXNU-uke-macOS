@@ -6,7 +6,7 @@
 >
 > **Special Thanks:** Deep thanks to [**@Allenwdk**](https://github.com/Allenwdk) for pioneering and maintaining [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke), [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common), and [`Allenwdk/uefi-uke`](https://github.com/Allenwdk/uefi-uke), as well as the upstream [**UniXNU**](https://github.com/UniXNU/UniXNU) project.
 
-[中文文档 (README.zh-CN.md)](README.zh-CN.md) · [AI Agent Guide (AGENTS.md)](AGENTS.md) · [🌟 Cloud Linux CI Guide](docs/build/BUILD-GITHUB-ACTIONS.md) · [WSL2 Guide](docs/build/BUILD-WSL.md) · [macOS Local Guide](docs/build/BUILD-MACOS-LOCAL.md) · [Dual-Boot Guide (ZH)](docs/DUALBOOT.md) · [UniXNU Building Guide](https://unixnu.com/building)
+[中文文档 (README.zh-CN.md)](README.zh-CN.md) · [AI Agent Guide (AGENTS.md)](AGENTS.md) · [🌟 Cloud Linux CI Guide](docs/build/BUILD-GITHUB-ACTIONS.md) · [WSL2 Guide](docs/build/BUILD-WSL.md) · [macOS Local Guide](docs/build/BUILD-MACOS-LOCAL.md) · [Dual-Boot Guide (ZH)](docs/build/DUALBOOT.md) · [UniXNU Building Guide](https://unixnu.com/building)
 
 > [!IMPORTANT]
 > **No Proprietary Assets Distributed:** This repository contains **only** board configuration, device trees, open-source drivers/probes, build scripts, and patches. Apple IPSW / KDK / trust cache / Data seed and Qualcomm signed firmware binaries (`gen71100`, modem, ADSP, WCN6750, sensors) must be supplied locally from your own device/Apple downloads and are never committed to any repository.

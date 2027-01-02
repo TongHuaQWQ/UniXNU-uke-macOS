@@ -89,6 +89,7 @@
 | Local build on Windows/WSL2 | [`docs/build/BUILD-WSL.md`](docs/build/BUILD-WSL.md) |
 | Local build on macOS (Xcode) | [`docs/build/BUILD-MACOS-LOCAL.md`](docs/build/BUILD-MACOS-LOCAL.md) |
 | Full first-time install (Android → macOS) | [`docs/build/FIRST-INSTALL.md`](docs/build/FIRST-INSTALL.md) |
+| Non-destructive Android + macOS dual-boot (ZH) | [`docs/build/DUALBOOT.md`](docs/build/DUALBOOT.md) |
 | Repack `kernel.macho` into `vendor_boot.img` | [`docs/build/VENDOR-BOOT-REPACK.md`](docs/build/VENDOR-BOOT-REPACK.md) |
 | 8 GB / 12 GB memory architecture | [`docs/build/MEMORY-8G-12G.md`](docs/build/MEMORY-8G-12G.md) |
 | 8+128 GB UFS 3.1 storage compatibility | [`docs/build/STORAGE-128GB-UFS31.md`](docs/build/STORAGE-128GB-UFS31.md) |
