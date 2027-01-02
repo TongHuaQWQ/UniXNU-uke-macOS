@@ -60,4 +60,4 @@
 
 ## 3. Validation and references
 
-Run `python3 -m unittest discover -s scripts/first-install` for installation changes. Run `python3 scripts/check-dualboot-host.py` for boot mode changes. See [development](docs/DEVELOPMENT.md), [OTA maintenance](docs/build/OTA-MAINTENANCE.md) and [installation recovery](docs/build/FIRST-INSTALL.md).
+Run `python3 -m unittest discover -s scripts/first-install` for installation changes. Run `python3 scripts/check-dualboot-host.py` for boot mode changes. See [development](docs/DEVELOPMENT.md), [OTA maintenance](docs/build/OTA-MAINTENANCE.md), [dual boot](docs/build/DUALBOOT.md) and [installation recovery](docs/build/FIRST-INSTALL.md).

@@ -9,7 +9,7 @@
 | 选择 | 目标 | 必须确认 |
 | --- | --- | --- |
 | 单系统 | A 槽、`userdata` | 覆盖 Android 数据，已备份原机文件和个人数据 |
-| [双系统](../DUALBOOT.md) | B 槽、独立 `macos` 分区 | Android 位于 A，已备份 GPT 和两槽，目标分区已存在且可覆盖 |
+| [双系统](DUALBOOT.md) | B 槽、独立 `macos` 分区 | Android 位于 A，已备份 GPT 和两槽，目标分区已存在且可覆盖 |
 
 脚本不创建、缩小或重命名分区。需要调整布局时先停止，说明影响并另行取得确认。没有 `macos` 绝不改用 `userdata`。按[本地组装](LOCAL-ASSEMBLY.md)核实实际容量和 Data 大小。
 

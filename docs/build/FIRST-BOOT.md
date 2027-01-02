@@ -6,4 +6,4 @@
 2. 查看 `/var/log/uke-first-install.log` 与 `/private/var/db/uke-first-install-v1`，核对首启任务。完成标记不代表每项硬件已经正常工作。
 3. 按[用户态组件](USERLAND-COMPONENTS.md)检查旋转、密码同步和灵动岛。先运行 `python3 scripts/check-userland-components.py --strict`，确认缺失项和来源后再按指南修复。
 4. 从发行页取得 [UniXNU Updater](https://github.com/TongHuaQWQ/UniXNU-Updater/releases) 和 [UniXNU Doctor](https://github.com/TongHuaQWQ/UniXNU-Doctor/releases)，安装到 Applications。运行 Doctor 检查服务和 Safari 的 App Cryptex 挂载，账户组件见[独立指南](APPLE-AUTH-STORE.md)。
-5. 测试 Wi-Fi、蓝牙、触控、键盘、音视频和休眠。重启后确认个人设置仍在。双系统还需核对[槽位保护](../DUALBOOT.md)。
+5. 测试 Wi-Fi、蓝牙、触控、键盘、音视频和休眠。重启后确认个人设置仍在。双系统还需核对[槽位保护](DUALBOOT.md)。

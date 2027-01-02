@@ -64,9 +64,9 @@ $$\text{目标分区容量} \ge \text{SHNGROOT}(\approx 17\text{ GiB}) + \text{D
 
 ### 步骤 3：构建并安装
 
-1. 按[四项云端构建](build/BUILD-GITHUB-ACTIONS.md)准备配对内核、完整运行时、UEFI 与匹配容量的 Data Seed。
-2. 按[本地组装](build/LOCAL-ASSEMBLY.md)设置 MODE=dual，使用 B 槽原厂 vendor_boot 和 macos 分区精确容量。检查两份 payload 记录均含 `ufs-part=macos ota-dualboot=1`。
-3. 按[首次安装](build/FIRST-INSTALL.md)先初始化，再换回日常镜像。只写 B 槽和 macos。对 boot_b 使用完整的 Fastboot 分区写入，局部覆盖可能残留旧的 AVB 尾部。
+1. 按[四项云端构建](BUILD-GITHUB-ACTIONS.md)准备配对内核、完整运行时、UEFI 与匹配容量的 Data Seed。
+2. 按[本地组装](LOCAL-ASSEMBLY.md)设置 MODE=dual，使用 B 槽原厂 vendor_boot 和 macos 分区精确容量。检查两份 payload 记录均含 `ufs-part=macos ota-dualboot=1`。
+3. 按[首次安装](FIRST-INSTALL.md)先初始化，再换回日常镜像。只写 B 槽和 macos。对 boot_b 使用完整的 Fastboot 分区写入，局部覆盖可能残留旧的 AVB 尾部。
 
 进入 macOS 桌面后，可验证双系统隔离与槽位保护已生效：
 ```sh

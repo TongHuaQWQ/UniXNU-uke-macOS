@@ -61,7 +61,7 @@ Earlier device tests covered the following areas. Results can vary by build, pan
 | Mode | Boot target | System and data |
 | --- | --- | --- |
 | [Single system](docs/build/FIRST-INSTALL.md) | Slot A | Replaces Android `userdata` |
-| [Dual boot](docs/DUALBOOT.md) | Slot B | Uses a dedicated `macos` partition and keeps Android on A |
+| [Dual boot](docs/build/DUALBOOT.md) | Slot B | Uses a dedicated `macos` partition and keeps Android on A |
 
 The local tools keep each output in its working directory. Review the [installation checklist](docs/build/FIRST-INSTALL.md) before writing anything. The first boot initializes Data. Switch to the **normal** vendor boot image before using the tablet regularly. Confirm the desktop appears, then follow [first-boot setup](docs/build/FIRST-BOOT.md).
 

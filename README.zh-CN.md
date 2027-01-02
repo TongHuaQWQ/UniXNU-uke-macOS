@@ -61,7 +61,7 @@ UniXNU 让小米平板 7 和 POCO Pad X1 从本机存储启动 macOS，直接使
 | 模式 | 启动槽 | 系统与数据 |
 | --- | --- | --- |
 | [单系统](docs/build/FIRST-INSTALL.md) | A 槽 | 覆盖 Android 的 `userdata` |
-| [双系统](docs/DUALBOOT.md) | B 槽 | 使用独立的 `macos` 分区，Android 留在 A 槽 |
+| [双系统](docs/build/DUALBOOT.md) | B 槽 | 使用独立的 `macos` 分区，Android 留在 A 槽 |
 
 构建结果分别保留在各自的工作目录。先核对[备份和刷写清单](docs/build/FIRST-INSTALL.md)。第一次启动会初始化 Data，完成后务必换回**日常启动镜像**。确认能进入 macOS 桌面后，再进行[首次配置](docs/build/FIRST-BOOT.md)。
 

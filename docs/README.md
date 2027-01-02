@@ -7,7 +7,7 @@
 | 让 Agent 操作 | [自动构建与安装](build/AI-BUILD.md) | 构建后自行决定是否代刷 |
 | 手动使用 Fork | [四项云端构建](build/BUILD-GITHUB-ACTIONS.md) | [内核与 Addon 配对细节](build/FIRST-INSTALL-ACTIONS.md) |
 | 本地编译 | [Linux](build/BUILD-LINUX.md)、[WSL2](build/BUILD-WSL.md)、[Mac](build/BUILD-MACOS-LOCAL.md) | [驱动与固件约束](build/PITFALLS.md) |
-| 规划设备空间 | [内存适配](build/MEMORY-8G-12G.md)、[128 GB UFS](build/STORAGE-128GB-UFS31.md)、[双系统](DUALBOOT.md) | [本地组装](build/LOCAL-ASSEMBLY.md) |
+| 规划设备空间 | [内存适配](build/MEMORY-8G-12G.md)、[128 GB UFS](build/STORAGE-128GB-UFS31.md)、[双系统](build/DUALBOOT.md) | [本地组装](build/LOCAL-ASSEMBLY.md) |
 | 首次安装 | [备份、刷入与启动](build/FIRST-INSTALL.md) | [首次配置](build/FIRST-BOOT.md) |
 | 日常使用 | [系统更新](build/UPDATES.md)、[用户态检查](build/USERLAND-COMPONENTS.md) | [账户组件](build/APPLE-AUTH-STORE.md) |
 | 排查异常 | [问题定位](build/TROUBLESHOOTING.md)、[启动日志](RECOVERY-LOG.md) | [调试流程](DEBUG-LOOP.md) |

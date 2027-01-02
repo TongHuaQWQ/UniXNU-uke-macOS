@@ -1,6 +1,6 @@
 # 把 `kernel.macho` 合并进 `vendor_boot.img` 并刷入
 
-> 仅适用于已有可用基础镜像的单系统更新。首次安装见[本地组装](LOCAL-ASSEMBLY.md)。双系统请遵循[分区隔离要求](../DUALBOOT.md)。
+> 仅适用于已有可用基础镜像的单系统更新。首次安装见[本地组装](LOCAL-ASSEMBLY.md)。双系统请遵循[分区隔离要求](DUALBOOT.md)。
 
 公共 CI（`uke-kernel-min-linux`）刻意只输出干净的裸 `kernel.macho`（不含私有 `unique-chip-id`、`vroot` 或 `scratch-data.img`）。有两种方式把它合并成可刷写的 `vendor_boot.img`。
 
