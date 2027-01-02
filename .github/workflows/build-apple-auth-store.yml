@@ -158,7 +158,7 @@ jobs:
           set -euo pipefail
           if [ "$TARGET_PLATFORM" = "macos" ]; then
             python3 scripts/build-compat.py --output build/compat --target arm64e-apple-macos15.0 --pagesize "$TARGET_PAGESIZE"
-            python3 scripts/build-anisetted.py --output build/bin/unixnu-anisetted --target arm64e-apple-macos15.0 --pagesize "$TARGET_PAGESIZE" --sign
+            python3 scripts/build-anisetted.py --output build/bin/unixnu-anisetted --target arm64-apple-macos15.0 --pagesize "$TARGET_PAGESIZE" --sign
           else
             python3 scripts/build-compat.py --output build/compat --pagesize "$TARGET_PAGESIZE"
             python3 scripts/build-anisetted.py --output build/bin/unixnu-anisetted --pagesize "$TARGET_PAGESIZE" --sign

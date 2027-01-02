@@ -10,6 +10,23 @@
   - 内核注入补丁（`apple-auth-store-inject.patch` + `csops-entitlements-teamid.patch`）已包含在 `patches/xnu/series` 中，仅当 `/Library/Application Support/UniXNU/AppleAuthStore/libunixnu_apple_auth_store.dylib` 存在时才自动激活。
   - 安装 `AppleAuthStore` 之前，移除任何遗留的 `libuke_appleid.dylib` 或 `redwood_anisetted`（`com.uke.anisetted`）（互斥）。
 
+## CI 产物签名与架构契约
+
+`build-apple-auth-store.yml` 在 Linux（默认 `ubuntu-latest` 交叉构建）和 macOS runner（`build_macos=true` 测试构建）上产出的四件套都按 UniXNU（macOS 27.3）可直接运行的要求构建：
+
+- **签名格式**：与 macOS 原生 `codesign --sign -` 对齐——主 CodeDirectory 为 SHA-256（`hashType=2`、`hashSize=32`）、`flags=0x2`（`CS_ADHOC`）、仅含单一 SHA-256 CodeDirectory，16 KiB CodeDirectory 页（`--pagesize 16384`）。Linux 的 `codesign` shim 调用 `ldid -Cadhoc -Hsha256`，不再使用 ldid 默认的 SHA-1 主 CD + `flags=0x0`。
+- **私有 entitlements**：CI 产物为纯 ad-hoc 签名，不携带 `com.apple.private.*`、`com.apple.rootless.*`、`platform-application`、`dynamic-codesigning` 等受限权限。AMFI 会以 `adhoc signed but contains restricted entitlements`（`-424`）拒绝并 `SIGKILL` 这类进程；适配器在构建前移除 AppleAuthStore 脚本中的 `--entitlements` 参数，Linux shim 也会过滤受限键作为兜底。
+- **架构**：`unixnu-anisetted`、`unixnu-sapd`、`unixnu-nacd` 编译为非 PAC `arm64`（`cpusubtype=0x0`）；`libunixnu_apple_auth_store.dylib` 保持 `arm64e`。UniXNU 的 `dyld` 加载 `arm64e` 主可执行文件时会在 `dyld4::ExternallyViewableState` 阶段崩溃，因此 `anisetted` 使用 `--target arm64-apple-macos15.0`，AppleAuthStore 的 mbedTLS 静态库也跟随 `--target` 推导架构（适配器修正 `CMAKE_OSX_ARCHITECTURES`）。
+- **CI 自检**：Linux 构建脚本解析每个产物的 Mach-O 头、CodeDirectory 与 entitlements，校验 page shift、`hashType`/`flags`、CPU subtype 与受限权限；任一项不符会让构建失败，避免出现 CI 通过但设备拒绝执行的产物。
+
+### 设备端手工重签（仅旧产物/排障）
+
+若使用旧版 CI 产物或需要手工重签，注意：
+
+- 使用原生 ad-hoc 签名并**去掉私有 entitlements**：`codesign --force --sign - --pagesize 16384 -i <identifier> <file>`。
+- 先在同目录生成临时文件并签名，再 `mv` 原子替换目标文件；不要直接 `cp` 原地覆盖正被 launchd 拉起的旧 inode，否则会触发内核 `cs_invalid_page (tainted:1)` 污染页缓存并再次被杀。
+- 把新的 CDHash 同步登记到 `/Library/Application Support/UniXNUUpdater/trust-registry.json`（及 `vendor_boot` trustcache）。
+
 ## 三件套/四件套路径与守护进程
 
 - **四件套 `AppleAuthStore` 栈**（由 `build-apple-auth-store.yml` 构建）：

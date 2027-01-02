@@ -1,11 +1,30 @@
 #!/usr/bin/env python3
-"""Adapt UniXNU/AppleAuthStore PR #12 sources for the macOS 27.3 (arm64e) build."""
+"""Adapt UniXNU/AppleAuthStore sources for the macOS 27.3 (uke) build.
+
+Applied to both the Linux cross-build and the macOS runner build.  Besides the
+SDK/API adaptations it enforces the device-runnable contract:
+  * mbedTLS is built for the same architecture as --target (no hard-coded arm64e);
+  * ad-hoc signatures do not carry restricted private entitlements (AMFI rejects
+    `adhoc signed but contains restricted entitlements` on UniXNU).
+"""
 import os
+import re
 import sys
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
 os.chdir(root)
+
+
+def strip_restricted_entitlement_args(source: str) -> tuple[str, int]:
+    """Remove ``--entitlements <path>`` arguments from codesign invocations."""
+    pattern = re.compile(r"^[ \t]*['\"]--entitlements['\"],[^\n]*\n", re.M)
+    return pattern.subn('', source)
+
+
+def ensure_no_entitlement_args(label: str, source: str) -> None:
+    if re.search(r"^[ \t]*['\"]--entitlements['\"],", source, re.M):
+        raise SystemExit(f'{label}: failed to strip --entitlements argument')
 
 # 1. Adapt scripts/build-compat.py for macOS arm64e + persistent Data-volume install_name
 p_compat = Path('scripts/build-compat.py')
@@ -16,12 +35,20 @@ s = s.replace("'/usr/lib/libunixnu_apple_auth_store.dylib'",
               "'/Library/Application Support/UniXNU/AppleAuthStore/libunixnu_apple_auth_store.dylib'")
 p_compat.write_text(s, encoding='utf-8')
 
-# 2. Adapt scripts/build-anisetted.py for macOS arm64e SDK
+# 2. Adapt scripts/build-anisetted.py for macOS arm64 SDK + target-derived mbedTLS arch
 p_ani = Path('scripts/build-anisetted.py')
 s2 = p_ani.read_text(encoding='utf-8')
 s2 = s2.replace("'iphoneos'", "'macosx'")
-s2 = s2.replace('arm64e-apple-ios27.0', 'arm64e-apple-macos15.0')
-s2 = s2.replace('arm64e-apple-ios17.0', 'arm64e-apple-macos15.0')
+s2 = s2.replace('arm64e-apple-ios27.0', 'arm64-apple-macos15.0')
+s2 = s2.replace('arm64e-apple-ios17.0', 'arm64-apple-macos15.0')
+mbed_arch_old = "'-DCMAKE_OSX_ARCHITECTURES=arm64e'"
+mbed_arch_new = "f'-DCMAKE_OSX_ARCHITECTURES={target.split(\"-\", 1)[0]}'"
+if mbed_arch_old in s2:
+    s2 = s2.replace(mbed_arch_old, mbed_arch_new)
+if 'CMAKE_OSX_ARCHITECTURES=arm64e' in s2:
+    raise SystemExit('build-anisetted.py: could not apply target-derived mbedTLS arch')
+s2, _ = strip_restricted_entitlement_args(s2)
+ensure_no_entitlement_args('build-anisetted.py', s2)
 p_ani.write_text(s2, encoding='utf-8')
 
 # 3. Adapt sapd/scripts/build-sapd.py & nacd/scripts/build-nacd.py for macOS pure arm64 SDK
@@ -31,6 +58,8 @@ s3 = p_sapd.read_text(encoding='utf-8')
 s3 = s3.replace("'iphoneos'", "'macosx'")
 s3 = s3.replace('arm64-apple-ios17.0', 'arm64-apple-macos15.0')
 s3 = s3.replace('arm64-apple-ios27.0', 'arm64-apple-macos15.0')
+s3, _ = strip_restricted_entitlement_args(s3)
+ensure_no_entitlement_args('build-sapd.py', s3)
 p_sapd.write_text(s3, encoding='utf-8')
 
 p_nacd = Path('nacd/scripts/build-nacd.py')
@@ -39,6 +68,8 @@ if p_nacd.is_file():
     s4 = s4.replace("'iphoneos'", "'macosx'")
     s4 = s4.replace('arm64-apple-ios27.0', 'arm64-apple-macos15.0')
     s4 = s4.replace('arm64-apple-ios17.0', 'arm64-apple-macos15.0')
+    s4, _ = strip_restricted_entitlement_args(s4)
+    ensure_no_entitlement_args('build-nacd.py', s4)
     p_nacd.write_text(s4, encoding='utf-8')
 
 # 4. Adapt compat_policy.h & AppleAuthStoreCompat.mm for macOS 27.3 process names

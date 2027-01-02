@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Cross-build UniXNU/AppleAuthStore for macOS arm64/arm64e on Linux.
+"""Cross-build UniXNU/AppleAuthStore for macOS on Linux.
 
 Reuses the shared Ubuntu Darwin toolchain (macOS SDK + cctools-port + ldid) and
 the AppleAuthStore build scripts adapted for the macOS 27.3 SDK.  On Linux:
   * ar/ranlib resolve to llvm-ar/llvm-ranlib (cctools ar expects a non-existent
     arm64-apple-darwin-ranlib helper in the cross toolchain);
   * codesign is a small shim over ldid using a 16 KiB CodeDirectory build for
-    --pagesize 16384 (or the stock 4 KiB ldid for --pagesize 4096);
-  * xcrun maps the few SDK/tool lookups made by the upstream build scripts.
+    --pagesize 16384 (or the stock 4 KiB ldid for --pagesize 4096).  It emits
+    device-runnable ad-hoc signatures: CS_ADHOC (flags=0x2) with a single
+    SHA-256 CodeDirectory, matching macOS `codesign --sign -`, and drops
+    restricted private entitlements that AMFI rejects on ad-hoc code;
+  * xcrun maps the few SDK/tool lookups made by the upstream build scripts;
+  * unixnu-anisetted is built as non-PAC arm64 (UniXNU's dyld crashes loading
+    arm64e main executables), while the injected compat dylib stays arm64e.
 """
 import argparse
 import os
+import plistlib
 import shutil
 import stat
 import struct
@@ -127,9 +133,36 @@ sys.exit(f'xcrun: unsupported tool {{tool}}')
     ld16 = str(ldids[16384])
     ld4 = str(ldids[4096])
     codesign = f'''#!/usr/bin/env python3
-import subprocess, sys
+import os, plistlib, subprocess, sys, tempfile
 LDID_16K = {ld16!r}
 LDID_4K = {ld4!r}
+RESTRICTED_PREFIXES = ('com.apple.private.', 'com.apple.rootless.')
+RESTRICTED_KEYS = {{'platform-application', 'dynamic-codesigning'}}
+
+def is_restricted(key):
+    return key in RESTRICTED_KEYS or key.startswith(RESTRICTED_PREFIXES)
+
+def filter_entitlements(path):
+    try:
+        with open(path, 'rb') as fh:
+            data = plistlib.load(fh)
+    except Exception as exc:
+        sys.stderr.write('codesign: ignoring unreadable entitlements %s: %s\\n' % (path, exc))
+        return None
+    if not isinstance(data, dict):
+        return None
+    kept = {{k: v for k, v in data.items() if not is_restricted(k)}}
+    if len(kept) == len(data):
+        return path
+    if not kept:
+        sys.stderr.write('codesign: dropped restricted entitlements from %s\\n' % path)
+        return None
+    sys.stderr.write('codesign: stripped restricted entitlements from %s\\n' % path)
+    fd, tmp = tempfile.mkstemp(prefix='codesign-entitlements-', suffix='.plist')
+    with os.fdopen(fd, 'wb') as fh:
+        plistlib.dump(kept, fh)
+    return tmp
+
 args = sys.argv[1:]
 if not args:
     sys.exit('codesign: no arguments')
@@ -188,42 +221,135 @@ if not path:
 ldid = ldid_for(pagesize)
 if not ldid:
     sys.exit(f'codesign: unsupported pagesize {{pagesize}}')
-cmd = [ldid]
+original_entitlements = entitlements
+if entitlements:
+    entitlements = filter_entitlements(entitlements)
+cmd = [ldid, '-Cadhoc', '-Hsha256']
 if identifier:
     cmd.append('-I' + identifier)
 cmd.append('-S' + entitlements if entitlements else '-S')
 cmd.append(path)
-subprocess.run(cmd, check=True)
+try:
+    subprocess.run(cmd, check=True)
+finally:
+    if entitlements and entitlements != original_entitlements:
+        try:
+            os.unlink(entitlements)
+        except OSError:
+            pass
 '''
     install_executable(shim / 'codesign', codesign)
     return {'xcrun': str(shim / 'xcrun'), 'codesign': str(shim / 'codesign')}
 
 
-def code_directory_page_shifts(binary: Path) -> set[int]:
+CPU_TYPE_ARM64 = 0x0100000C
+CPU_SUBTYPE_ARM64_ALL = 0
+CPU_SUBTYPE_ARM64E = 2
+CPU_SUBTYPE_MASK = 0x00FFFFFF
+CS_ADHOC = 0x2
+CS_HASH_SHA256 = 2
+
+RESTRICTED_ENTITLEMENT_PREFIXES = ('com.apple.private.', 'com.apple.rootless.')
+RESTRICTED_ENTITLEMENT_KEYS = frozenset({'platform-application', 'dynamic-codesigning'})
+
+
+def is_restricted_entitlement(key: str) -> bool:
+    return key in RESTRICTED_ENTITLEMENT_KEYS or key.startswith(RESTRICTED_ENTITLEMENT_PREFIXES)
+
+
+def inspect_macho(binary: Path) -> dict:
     data = binary.read_bytes()
     if len(data) < 32:
         raise SystemExit(f'{binary}: too small for Mach-O')
-    magic = struct.unpack_from('<I', data, 0)[0]
-    if magic != 0xfeedfacf:
+    magic, cputype, cpusubtype = struct.unpack_from('<III', data, 0)
+    if magic != 0xFEEDFACF:
         raise SystemExit(f'{binary}: expected thin 64-bit Mach-O (magic={magic:#x})')
     ncmds = struct.unpack_from('<I', data, 16)[0]
     off = 32
-    shifts: set[int] = set()
+    code_directories: list[dict] = []
+    entitlements: dict = {}
+    found_signature = False
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from('<II', data, off)
-        if cmd == 0x1d:  # LC_CODE_SIGNATURE
+        if cmd == 0x1D:  # LC_CODE_SIGNATURE
+            found_signature = True
             dataoff, datasize = struct.unpack_from('<II', data, off + 8)
             blob = data[dataoff:dataoff + datasize]
-            if struct.unpack_from('>I', blob, 0)[0] != 0xfade0cc0:
+            if len(blob) < 12 or struct.unpack_from('>I', blob, 0)[0] != 0xFADE0CC0:
                 raise SystemExit(f'{binary}: malformed embedded signature superblob')
             count = struct.unpack_from('>I', blob, 8)[0]
             for i in range(count):
-                _typ, boff = struct.unpack_from('>II', blob, 12 + 8 * i)
-                if struct.unpack_from('>I', blob, boff)[0] == 0xfade0c02:
-                    shifts.add(blob[boff + 39])
-            return shifts
+                typ, boff = struct.unpack_from('>II', blob, 12 + 8 * i)
+                if boff + 8 > len(blob):
+                    raise SystemExit(f'{binary}: signature blob index out of range')
+                sub = blob[boff:]
+                sub_magic, sub_length = struct.unpack_from('>II', sub, 0)
+                if sub_length > len(sub):
+                    raise SystemExit(f'{binary}: truncated signature blob')
+                if sub_magic == 0xFADE0C02:  # CSMAGIC_CODEDIRECTORY
+                    if sub_length < 44:
+                        raise SystemExit(f'{binary}: truncated CodeDirectory')
+                    version, flags = struct.unpack_from('>II', sub, 8)
+                    code_directories.append({
+                        'slot': typ,
+                        'version': version,
+                        'flags': flags,
+                        'hash_size': sub[36],
+                        'hash_type': sub[37],
+                        'page_shift': sub[39],
+                    })
+                elif sub_magic == 0xFADE7171:  # CSMAGIC_EMBEDDED_ENTITLEMENTS
+                    try:
+                        parsed = plistlib.loads(sub[8:sub_length])
+                    except Exception as exc:
+                        raise SystemExit(f'{binary}: unreadable entitlements blob: {exc}')
+                    if isinstance(parsed, dict):
+                        entitlements.update(parsed)
+            break
         off += cmdsize
-    raise SystemExit(f'{binary}: no LC_CODE_SIGNATURE')
+    if not found_signature:
+        raise SystemExit(f'{binary}: no LC_CODE_SIGNATURE')
+    return {
+        'cputype': cputype,
+        'cpusubtype': cpusubtype,
+        'code_directories': code_directories,
+        'entitlements': entitlements,
+    }
+
+
+def validate_output(out: Path, expected_subtype: int, expected_shift: int, pagesize: int) -> None:
+    info = inspect_macho(out)
+    if info['cputype'] != CPU_TYPE_ARM64:
+        raise SystemExit(f'{out}: unexpected CPU type {info["cputype"]:#x}')
+    subtype = info['cpusubtype'] & CPU_SUBTYPE_MASK
+    if subtype != expected_subtype:
+        want = 'arm64e' if expected_subtype == CPU_SUBTYPE_ARM64E else 'arm64'
+        got = 'arm64e' if subtype == CPU_SUBTYPE_ARM64E else f'{subtype:#x}'
+        raise SystemExit(f'{out}: expected {want} (subtype={expected_subtype:#x}), got {got}')
+
+    code_directories = info['code_directories']
+    if not code_directories:
+        raise SystemExit(f'{out}: signature has no CodeDirectory')
+    shifts = sorted({cd['page_shift'] for cd in code_directories})
+    if shifts != [expected_shift]:
+        raise SystemExit(f'{out}: unexpected CodeDirectory page shift(s) {shifts} (expected {expected_shift})')
+    for cd in code_directories:
+        if cd['hash_type'] != CS_HASH_SHA256:
+            raise SystemExit(
+                f'{out}: CodeDirectory slot {cd["slot"]:#x} has hashType={cd["hash_type"]} '
+                f'(expected SHA-256/{CS_HASH_SHA256})')
+    primary = next((cd for cd in code_directories if cd['slot'] == 0), None)
+    if primary is None:
+        raise SystemExit(f'{out}: missing primary CodeDirectory (slot 0x0)')
+    if not primary['flags'] & CS_ADHOC:
+        raise SystemExit(f'{out}: primary CodeDirectory flags={primary["flags"]:#x} missing CS_ADHOC (0x2)')
+
+    restricted = sorted(k for k in info['entitlements'] if is_restricted_entitlement(k))
+    if restricted:
+        raise SystemExit(f'{out}: restricted private entitlements present: {", ".join(restricted)}')
+    print(f'[OK] {out} ({out.stat().st_size} bytes, subtype={subtype:#x}, pagesize={pagesize}, '
+          f'flags={primary["flags"]:#x}, hashType={primary["hash_type"]}, '
+          f'entitlements={len(info["entitlements"])})')
 
 
 def main() -> None:
@@ -284,7 +410,7 @@ def main() -> None:
         [sys.executable, 'scripts/build-compat.py', '--output', 'build/compat',
          '--target', 'arm64e-apple-macos15.0', '--pagesize', str(args.pagesize)],
         [sys.executable, 'scripts/build-anisetted.py', '--output', 'build/bin/unixnu-anisetted',
-         '--target', 'arm64e-apple-macos15.0', '--pagesize', str(args.pagesize), '--sign'],
+         '--target', 'arm64-apple-macos15.0', '--pagesize', str(args.pagesize), '--sign'],
         [sys.executable, 'sapd/scripts/build-sapd.py', '--cache-dir', '.cache/unicorn-sapd',
          '--output', 'build/bin/unixnu-sapd', '--pagesize', str(args.pagesize), '--sign'],
     ]
@@ -299,21 +425,18 @@ def main() -> None:
         print('+', ' '.join(cmd), flush=True)
         subprocess.run(cmd, cwd=source, env=env, check=True)
 
-    expected = {14: 16384, 12: 4096}[{16384: 14, 4096: 12}[args.pagesize]]
+    expected_shift = {16384: 14, 4096: 12}[args.pagesize]
     outputs = [
-        source / 'build/compat/lib/libunixnu_apple_auth_store.dylib',
-        source / 'build/bin/unixnu-anisetted',
-        source / 'build/bin/unixnu-sapd',
+        (source / 'build/compat/lib/libunixnu_apple_auth_store.dylib', CPU_SUBTYPE_ARM64E),
+        (source / 'build/bin/unixnu-anisetted', CPU_SUBTYPE_ARM64_ALL),
+        (source / 'build/bin/unixnu-sapd', CPU_SUBTYPE_ARM64_ALL),
     ]
     if (source / 'build/bin/unixnu-nacd').is_file():
-        outputs.append(source / 'build/bin/unixnu-nacd')
-    for out in outputs:
+        outputs.append((source / 'build/bin/unixnu-nacd', CPU_SUBTYPE_ARM64_ALL))
+    for out, subtype in outputs:
         if not out.is_file():
             raise SystemExit(f'missing build output: {out}')
-        shifts = code_directory_page_shifts(out)
-        if not shifts or shifts != { {16384: 14, 4096: 12}[args.pagesize] }:
-            raise SystemExit(f'{out}: unexpected CodeDirectory page shift(s) {shifts}')
-        print(f'[OK] {out} ({out.stat().st_size} bytes, signature pageSize={expected})')
+        validate_output(out, subtype, expected_shift, args.pagesize)
 
 
 if __name__ == '__main__':
