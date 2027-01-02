@@ -63,7 +63,7 @@ QcomRscLayout qcom_rsc_layout(uint32_t drv_id)
 unsigned qcom_rpmh_active_request(const QcomRscLayout *l, unsigned tcs, const uint32_t *addresses, const uint32_t *values, unsigned count,
                                   QcomRpmhWrite *w, unsigned capacity)
 {
-    if (!count || count > 4 || capacity < 3 * count + 6) return 0;
+    if (!count || count > 5 || capacity < 3 * count + 6) return 0;
     const uint32_t base = l->tcs_stride * tcs;
     unsigned n = 0;
     /* The control register is cleared before the TCS is reprogrammed, then set to active mode and only after that triggered. */
