@@ -29,7 +29,7 @@
      ```
    - 首次初始化：带 `data-reset=1` 启动一次，让 80 GiB 的 `SHNGDATA` 存储写到 `userdata` 末尾，之后移除 `data-reset=1`。
 3. **显示 / 触控面板批次检查（与存储容量无关）**：
-   - 原厂 `uke` 有两种 `o82` 面板（CSOT `42 02 0b` 与 Tianma `36 02 0a`）。默认构建内嵌 `novatek_nt36532_o82_fw_csot.bin`；如果天马屏机型触控无响应，换用 `novatek_nt36532_o82_fw_tm.bin`（已列在 `proprietary-files.txt`）。
+   - 原厂 `uke` 有两种 `o82` 面板（CSOT `42 02 0b` 与 Tianma `36 02 0a`）。默认构建内嵌 `novatek_nt36532_o82_fw_csot.bin`；如果天马屏机型触控无响应，换用 `novatek_nt36532_o82_fw_tm.bin`（已列在 `proprietary-files.txt`）。`build-kernel-linux.yml` 的 `touch_panel` 输入可显式选择 `tm`（默认仍为 `csot`）。
 4. **8+128 GB 真机验证与诊断**：
    - 自动回退为编译/逻辑验证，等待 8+128 GB 社区真机报告。收集：
      ```sh
